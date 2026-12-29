@@ -150,11 +150,11 @@ struct
       fun withChunk n =
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" ^ n ^ "\r\nhi\r\n0\r\n\r\n"
       val () = checkString "Content-Length: -5"
-        ("failed: malformed length", safely [withLength "-5"])
+        ("failed: negative Content-Length", safely [withLength "-5"])
       val () = checkString "after an interim response"
-        ("failed: malformed length", safely [early ^ withLength "-5"])
+        ("failed: negative Content-Length", safely [early ^ withLength "-5"])
       val () = checkString "chunk size past 64 bits"
-        ("failed: malformed length", safely [withChunk "FFFFFFFFFFFFFFFFFFFF"])
+        ("failed: malformed chunked body", safely [withChunk "FFFFFFFFFFFFFFFFFFFF"])
       (* too big for MLton's int, but a size Poly/ML goes on waiting for *)
       val () = checkBool "chunk size FFFFFFFFFF does not raise"
         (true, safely [withChunk "FFFFFFFFFF"] <> "raised")
