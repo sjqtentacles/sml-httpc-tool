@@ -21,23 +21,36 @@ sig
   type request =
     { method : string, url : string, headers : (string * string) list, body : string }
 
-  (* Parse a TCP port from a "host:port" authority. Pure and deterministic (the
-     one part of the tool that is unit-testable). Returns NONE for a
-     non-numeric, empty, or out-of-range port. The port is range-checked via
-     IntInf and bounded to a fixed 32-bit signed range so an oversized value
-     (e.g. a 12-digit number, or one past 2^31) yields NONE instead of raising
-     Overflow -- important because on this toolchain MLton's Int is 32-bit and
-     Poly/ML's is 63-bit (both fixed width; only IntInf is arbitrary
-     precision). *)
+  (* Parse a TCP port from a "host:port" authority. Pure and deterministic.
+     Accepts exactly 1 to 5 ASCII digits with a value of at most 65535 and
+     returns NONE for anything else: empty, signed, padded with spaces, followed
+     by other text, or out of range. Never raises, on either compiler. *)
   val parsePort : string -> int option
 
+  (* Pure: `feedFinal method conn bytes` is `Httpc.feed conn bytes` for a request
+     with this method, except that interim responses (1xx other than 101) are
+     dropped and the bytes after them decoded, and that a malformed length on
+     which the decoder raises gives Failed. *)
+  val feedFinal : string -> Httpc.conn -> string -> Httpc.progress
+
+  (* Pure: the request to send next when `response` redirects `request` to the
+     absolute URL `target`. A 303 switches to GET (a HEAD stays HEAD) and drops
+     the body with the headers that describe it; other redirects keep the method
+     and body. A caller-supplied Host, Authorization, Proxy-Authorization and
+     Cookie are dropped when the scheme, host or port changes. *)
+  val redirectRequest :
+    { request : request, response : Http.response, target : string } -> request
+
   (* Open a TCP connection to the URL's host, send the request, drive the pure
-     decoder over the received bytes, and return the decoded response. Plain
-     HTTP only (no TLS). Does NOT follow redirects. Raises ToolError on a DNS,
-     connect, or protocol failure. *)
+     decoder over the received bytes, and return the decoded final response
+     (interim 1xx responses are skipped). Plain HTTP only (no TLS): any other
+     scheme is refused before connecting. Does NOT follow redirects. Raises
+     ToolError on a bad URL, an unsupported scheme, or a DNS, connect, send,
+     receive or protocol failure. *)
   val fetch : request -> Http.response
 
-  (* As `fetch`, but follow up to `maxRedirects` 3xx redirects (a 303 switches
-     to GET and drops the body; other redirects keep the method). *)
+  (* As `fetch`, but follow up to `maxRedirects` 3xx redirects, each with the
+     request given by `redirectRequest`. A redirect to an https URL raises
+     ToolError. *)
   val fetchFollow : int -> request -> Http.response
 end
