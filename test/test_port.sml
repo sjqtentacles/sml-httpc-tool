@@ -162,6 +162,38 @@ struct
     in () end
 end
 
+(* Sending through a socket that takes only part of the data at a time. *)
+structure SendTests =
+struct
+  open Harness
+
+  (* what arrives, and in how many calls, when at most `limit` bytes are taken *)
+  fun deliver limit s =
+    let
+      val got = ref ([] : string list)
+      fun send slice =
+        let
+          val n = Int.min (limit, Word8VectorSlice.length slice)
+          val part = Word8VectorSlice.subslice (slice, 0, SOME n)
+        in got := Byte.bytesToString (Word8VectorSlice.vector part) :: !got; n end
+    in
+      HttpcTool.sendAll send (Word8VectorSlice.full (Byte.stringToBytes s));
+      String.concat (List.rev (!got)) ^ " in " ^ Int.toString (List.length (!got))
+    end
+    handle HttpcTool.ToolError m => m
+
+  fun run () =
+    let
+      val () = section "sendAll: short writes"
+      val () = checkString "5 bytes at a time" ("GET / HTTP/1.1 in 3", deliver 5 "GET / HTTP/1.1")
+      val () = checkString "exact multiple" ("0123456789 in 2", deliver 5 "0123456789")
+      val () = checkString "all at once" ("GET / HTTP/1.1 in 1", deliver 100 "GET / HTTP/1.1")
+      val () = checkString "nothing to send" (" in 0", deliver 5 "")
+      val () = checkString "a socket that takes nothing"
+        ("send failed: no data accepted", deliver 0 "GET")
+    in () end
+end
+
 (* Failures of fetch that need no server. *)
 structure ErrorTests =
 struct

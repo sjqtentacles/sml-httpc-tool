@@ -30,7 +30,8 @@ machine; the IO tool is a thin, compiler-specific, unguaranteed driver.**
   (`make test` / `make test-poly`): `parsePort`, which accepts only 1 to 5
   digits up to 65535 from an untrusted URL authority; `redirectRequest`, which
   decides what the next hop is sent; `feedFinal`, which steps over 1xx
-  responses and rejects malformed lengths; and the `ToolError` cases that fail before or at connect.
+  responses and rejects malformed lengths; `sendAll`, which keeps sending when
+  the socket takes only part of the request; and the `ToolError` cases that fail before or at connect.
 - **Plain HTTP only.** No TLS. HTTPS support waits for a future `sml-tls`; for
   now an `https://` URL (or a redirect to one) raises `ToolError` before any
   connection is made. Use `http://` URLs.
@@ -118,6 +119,8 @@ val parsePort   : string -> int option              (* pure; NONE unless 0-65535
 val redirectRequest :
   { request : request, response : Http.response, target : string } -> request
 val feedFinal : string -> Httpc.conn -> string -> Httpc.progress
+(* repeat a send that may take only part of the bytes until all are taken *)
+val sendAll : (Word8VectorSlice.slice -> int) -> Word8VectorSlice.slice -> unit
 ```
 
 `fetch` builds the request with `Httpc.buildRequest`, connects, sends the bytes,

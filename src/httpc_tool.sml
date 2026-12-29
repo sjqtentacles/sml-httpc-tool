@@ -77,6 +77,17 @@ struct
         else progress
     | progress => progress
 
+  (* A socket may take only part of what it is given (Poly/ML's does once the
+     system's buffer is full), so offer the rest until nothing is left. *)
+  fun sendAll send slice =
+    if Word8VectorSlice.length slice = 0 then ()
+    else
+      let val n = send slice
+      in
+        if n < 1 then raise ToolError "send failed: no data accepted"
+        else sendAll send (Word8VectorSlice.subslice (slice, n, NONE))
+      end
+
   (* Send a request's bytes and drive the pure decoder to a complete response. *)
   fun exchange (method, hostport, bytes) =
     let
@@ -90,7 +101,8 @@ struct
       let
         val () = system "connect failed" (fn () => Socket.connect (sock, addr))
         val () = system "send failed" (fn () =>
-          ignore (Socket.sendVec (sock, Word8VectorSlice.full (toBytes bytes))))
+          sendAll (fn rest => Socket.sendVec (sock, rest))
+                  (Word8VectorSlice.full (toBytes bytes)))
         fun pump conn =
           let val chunk = system "receive failed" (fn () => Socket.recvVec (sock, 65536))
           in
