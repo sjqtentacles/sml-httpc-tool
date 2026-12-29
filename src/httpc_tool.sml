@@ -100,9 +100,14 @@ struct
     in
       let
         val () = system "connect failed" (fn () => Socket.connect (sock, addr))
-        val () = system "send failed" (fn () =>
-          sendAll (fn rest => Socket.sendVec (sock, rest))
-                  (Word8VectorSlice.full (toBytes bytes)))
+        (* A server may answer (413, 401) and close before it has read the whole
+           request, which makes the send fail: look for its response first. *)
+        val sendError =
+          (system "send failed" (fn () =>
+             sendAll (fn rest => Socket.sendVec (sock, rest))
+                     (Word8VectorSlice.full (toBytes bytes)));
+           NONE)
+          handle e as ToolError _ => SOME e
         fun pump conn =
           let val chunk = system "receive failed" (fn () => Socket.recvVec (sock, 65536))
           in
@@ -119,6 +124,7 @@ struct
                | Httpc.Failed m => raise ToolError ("protocol error: " ^ m))
           end
         val resp = pump (Httpc.newConnForMethod method)
+                   handle e => raise getOpt (sendError, e)
       in
         Socket.close sock; resp
       end handle e => (Socket.close sock handle _ => (); raise e)

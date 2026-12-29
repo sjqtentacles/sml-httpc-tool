@@ -126,6 +126,8 @@ val sendAll : (Word8VectorSlice.slice -> int) -> Word8VectorSlice.slice -> unit
 `fetch` builds the request with `Httpc.buildRequest`, connects, sends the bytes,
 and drives `Httpc.feed`/`Httpc.finish` over the received bytes until the pure
 core reports a complete response — then returns that `Http.response`.
+If the send fails because the server answered early and closed, that answer is
+returned (on Poly/ML; under MLton the system's SIGPIPE ends the program).
 `fetchFollow` chases 3xx redirects via `Httpc.redirectTarget` (a 303 switches to
 `GET`, or stays `HEAD`, and drops the body and its headers; other redirects keep
 the method), up to the given limit. A caller's `Host` and credentials
