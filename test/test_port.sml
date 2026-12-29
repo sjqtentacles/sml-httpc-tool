@@ -230,6 +230,13 @@ struct
       val () = checkString "host:port read as a scheme"
         ("unsupported scheme: localhost", outcome "localhost:8080/x")
       val () = checkString "bad port" ("bad port: 80abc", outcome "http://127.0.0.1:80abc/")
+      val () = checkString "port out of range" ("bad port: 65536", outcome "http://127.0.0.1:65536/")
+      val () = checkString "port 0" ("bad port: 0", outcome "http://127.0.0.1:0/")
+      val () = checkString "bad port after user information"
+        ("bad port: x", outcome "http://u:1@127.0.0.1:x/")
+      val () = checkString "bad port of an IPv6 host" ("bad port: 1x", outcome "http://[::1]:1x/")
+      val () = checkString "bad host with a good port"
+        ("bad URL: URL has an empty host", outcome "http://:80/")
       val () = checkString "connection refused"
         ("connect failed", withClosedPort (fn p =>
            toColon (outcome ("http://127.0.0.1:" ^ Int.toString p ^ "/"))))

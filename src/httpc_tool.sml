@@ -130,8 +130,28 @@ struct
       end handle e => (Socket.close sock handle _ => (); raise e)
     end
 
+  (* The port written in the URL if it is not one to connect to. *)
+  fun badPort url =
+    case #authority (Uri.parse url) of
+      NONE => NONE
+    | SOME auth =>
+        let
+          val hostport = List.last (String.fields (fn c => c = #"@") auth)
+          val (_, portStr) = splitHostPort hostport
+        in
+          if portStr = "" then NONE   (* the default port *)
+          else case parsePort portStr of
+                 NONE => SOME portStr
+               | SOME p => if p = 0 then SOME portStr else NONE
+        end
+
+  (* buildRequest refuses a bad port without naming it, so name it here. *)
   fun build (req : request) =
-    Httpc.buildRequest req handle Httpc.Httpc m => raise ToolError ("bad URL: " ^ m)
+    Httpc.buildRequest req
+    handle Httpc.Httpc m =>
+      raise ToolError (case badPort (#url req) of
+                         SOME p => "bad port: " ^ p
+                       | NONE => "bad URL: " ^ m)
 
   fun lower s = String.map Char.toLower s
 
