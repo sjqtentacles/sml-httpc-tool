@@ -66,17 +66,10 @@ struct
       SOME e => NetHostDB.addr e
     | NONE => raise ToolError ("cannot resolve host: " ^ host)
 
-  (* The pure decoder raises on some malformed lengths: Subscript on a negative
-     Content-Length, Overflow on a chunk size past Int. Report them as Failed. *)
-  fun decoding f =
-    f () handle Subscript => Httpc.Failed "malformed length"
-              | Size => Httpc.Failed "malformed length"
-              | Overflow => Httpc.Failed "malformed length"
-
   (* An interim (1xx) response precedes the final one on the same connection:
      drop it and decode what follows. 101 is final, it ends HTTP there. *)
   fun feedFinal method conn bytes =
-    case decoding (fn () => Httpc.feed conn bytes) of
+    case Httpc.feed conn bytes of
       progress as Httpc.Complete {response, leftover, ...} =>
         if #status response >= 100 andalso #status response < 200
            andalso #status response <> 101
@@ -103,7 +96,7 @@ struct
           in
             if Word8Vector.length chunk = 0 then
               (* peer closed: signal end-of-stream to the pure core *)
-              (case decoding (fn () => Httpc.finish conn) of
+              (case Httpc.finish conn of
                  Httpc.Complete r => #response r
                | Httpc.Failed m => raise ToolError ("incomplete response: " ^ m)
                | Httpc.NeedMore _ => raise ToolError "connection closed mid-response")
