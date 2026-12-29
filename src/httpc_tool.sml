@@ -43,63 +43,130 @@ struct
          | NONE => (hp, ""))
     end
 
-  (* Parse a TCP port without ever raising Overflow. NONE for non-numeric,
-     empty, or out-of-range input. On this toolchain MLton's Int is 32-bit and
-     Poly/ML's is 63-bit (both fixed width; only IntInf is arbitrary), so a
-     plain Int.fromString raises Overflow on MLton for a value past 2^31 while
-     Poly/ML would accept it: a crash and a cross-compiler divergence. Parse via
-     IntInf and bound to a fixed 32-bit signed range so both compilers behave
-     identically. See the note in httpc_tool.sig. *)
+  (* 1 to 5 ASCII digits, at most 65535. The length bound keeps the value far
+     inside MLton's 32-bit Int, so nothing here can raise Overflow. *)
   fun parsePort portStr =
-    case IntInf.fromString portStr of
-        SOME n => if n >= ~2147483648 andalso n <= 2147483647
-                  then SOME (IntInf.toInt n) else NONE
-      | NONE => NONE
+    let
+      val digits = CharVector.all (fn c => c >= #"0" andalso c <= #"9") portStr
+      val n = String.size portStr
+    in
+      if n < 1 orelse n > 5 orelse not digits then NONE
+      else
+        let val p = CharVector.foldl
+                      (fn (c, acc) => acc * 10 + (Char.ord c - Char.ord #"0")) 0 portStr
+        in if p <= 65535 then SOME p else NONE end
+    end
+
+  (* run f, reporting an operating-system error as a ToolError *)
+  fun system what f =
+    f () handle OS.SysErr (m, _) => raise ToolError (what ^ ": " ^ m)
 
   fun resolve host =
-    case NetHostDB.getByName host of
+    case system "cannot resolve host" (fn () => NetHostDB.getByName host) of
       SOME e => NetHostDB.addr e
     | NONE => raise ToolError ("cannot resolve host: " ^ host)
 
+  (* The pure decoder raises on some malformed lengths: Subscript on a negative
+     Content-Length, Overflow on a chunk size past Int. Report them as Failed. *)
+  fun decoding f =
+    f () handle Subscript => Httpc.Failed "malformed length"
+              | Size => Httpc.Failed "malformed length"
+              | Overflow => Httpc.Failed "malformed length"
+
+  (* An interim (1xx) response precedes the final one on the same connection:
+     drop it and decode what follows. 101 is final, it ends HTTP there. *)
+  fun feedFinal method conn bytes =
+    case decoding (fn () => Httpc.feed conn bytes) of
+      progress as Httpc.Complete {response, leftover, ...} =>
+        if #status response >= 100 andalso #status response < 200
+           andalso #status response <> 101
+        then feedFinal method (Httpc.newConnForMethod method) leftover
+        else progress
+    | progress => progress
+
   (* Send a request's bytes and drive the pure decoder to a complete response. *)
-  fun exchange (conn0, hostport, bytes) =
+  fun exchange (method, hostport, bytes) =
     let
       val (host, portStr) = splitHostPort hostport
       val port = case parsePort portStr of
                    SOME p => p
                  | NONE => raise ToolError ("bad port: " ^ portStr)
       val addr = INetSock.toAddr (resolve host, port)
-      val sock = INetSock.TCP.socket ()
+      val sock = system "cannot open a socket" (fn () => INetSock.TCP.socket ())
     in
       let
-        val () = Socket.connect (sock, addr)
-        val () = ignore (Socket.sendVec (sock, Word8VectorSlice.full (toBytes bytes)))
+        val () = system "connect failed" (fn () => Socket.connect (sock, addr))
+        val () = system "send failed" (fn () =>
+          ignore (Socket.sendVec (sock, Word8VectorSlice.full (toBytes bytes))))
         fun pump conn =
-          let val chunk = Socket.recvVec (sock, 65536)
+          let val chunk = system "receive failed" (fn () => Socket.recvVec (sock, 65536))
           in
             if Word8Vector.length chunk = 0 then
               (* peer closed: signal end-of-stream to the pure core *)
-              (case Httpc.finish conn of
+              (case decoding (fn () => Httpc.finish conn) of
                  Httpc.Complete r => #response r
                | Httpc.Failed m => raise ToolError ("incomplete response: " ^ m)
                | Httpc.NeedMore _ => raise ToolError "connection closed mid-response")
             else
-              (case Httpc.feed conn (fromBytes chunk) of
+              (case feedFinal method conn (fromBytes chunk) of
                  Httpc.Complete r => #response r
                | Httpc.NeedMore cn => pump cn
                | Httpc.Failed m => raise ToolError ("protocol error: " ^ m))
           end
-        val resp = pump conn0
+        val resp = pump (Httpc.newConnForMethod method)
       in
         Socket.close sock; resp
       end handle e => (Socket.close sock handle _ => (); raise e)
     end
 
+  fun build (req : request) =
+    Httpc.buildRequest req handle Httpc.Httpc m => raise ToolError ("bad URL: " ^ m)
+
+  fun lower s = String.map Char.toLower s
+
+  (* No TLS: anything but http would go out in cleartext to the wrong service.
+     A URL without a scheme ("//host/path") counts as http, as in buildRequest. *)
   fun fetch (req : request) =
     let
-      val {hostport, bytes} = Httpc.buildRequest req
-      val conn = Httpc.newConnForMethod (#method req)
-    in exchange (conn, hostport, bytes) end
+      val () = case #scheme (Uri.parse (#url req)) of
+                 NONE => ()
+               | SOME s => if lower s = "http" then ()
+                           else raise ToolError ("unsupported scheme: " ^ s)
+      val {hostport, bytes} = build req
+    in exchange (#method req, hostport, bytes) end
+
+  (* scheme, host and port, as the connection for this URL would use them *)
+  fun origin url =
+    let
+      val scheme = case #scheme (Uri.parse url) of SOME s => lower s | NONE => "http"
+      val {hostport, ...} =
+        Httpc.buildRequest {method = "GET", url = url, headers = [], body = ""}
+    in SOME (scheme, lower hostport) end
+    handle Httpc.Httpc _ => NONE
+
+  fun redirectRequest {request : request, response : Http.response, target} =
+    let
+      val seeOther = #status response = 303
+      val method =
+        if seeOther andalso lower (#method request) <> "head" then "GET"
+        else #method request
+      val sameOrigin =
+        case (origin (#url request), origin target) of
+          (SOME a, SOME b) => a = b
+        | _ => false
+      val dropped =
+        (if seeOther
+           then ["content-length", "content-type", "content-encoding",
+                 "content-language", "content-location", "transfer-encoding"]
+           else [])
+        @ (if sameOrigin then []
+           else ["host", "authorization", "proxy-authorization", "cookie"])
+      fun keep (name, _) = not (List.exists (fn d => d = lower name) dropped)
+    in
+      { method = method, url = target
+      , headers = List.filter keep (#headers request)
+      , body = if seeOther then "" else #body request }
+    end
 
   fun fetchFollow maxRedirects (req : request) =
     let
@@ -110,13 +177,7 @@ struct
           else case Httpc.redirectTarget {request = req, response = resp} of
                  NONE => resp
                | SOME url' =>
-                   let
-                     val toGet = #status resp = 303
-                     val method' = if toGet then "GET" else #method req
-                     val body' = if toGet then "" else #body req
-                   in
-                     go ({method = method', url = url', headers = #headers req, body = body'}, n - 1)
-                   end
+                   go (redirectRequest {request = req, response = resp, target = url'}, n - 1)
         end
     in go (req, maxRedirects) end
 end

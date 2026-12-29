@@ -26,24 +26,21 @@ machine; the IO tool is a thin, compiler-specific, unguaranteed driver.**
   pure `sml-httpc` core against captured fixtures. The socket driver itself is
   checked only by **compile** (CI builds the CLI under MLton and compile-checks
   the sources under Poly/ML) and an optional manual `make smoke` (network). The
-  one genuinely pure part of the tool — `parsePort`, which parses a TCP port
-  from an untrusted URL authority — **is** covered by a small byte-identical
-  suite (`make test` / `make test-poly`). It range-checks the port via `IntInf`,
-  bounded to a fixed 32-bit signed range, so an oversized value (past 2^31, or a
-  12-digit number) returns `NONE` instead of raising `Overflow`. That matters
-  because on this toolchain MLton's `Int` is 32-bit and Poly/ML's is 63-bit
-  (both fixed width; only `IntInf` is arbitrary precision), so an unchecked
-  parse would crash on MLton and diverge from Poly/ML.
+  parts that need no server **are** covered by a small byte-identical suite
+  (`make test` / `make test-poly`): `parsePort`, which accepts only 1 to 5
+  digits up to 65535 from an untrusted URL authority; `redirectRequest`, which
+  decides what the next hop is sent; `feedFinal`, which steps over 1xx
+  responses and rejects malformed lengths; and the `ToolError` cases that fail before or at connect.
 - **Plain HTTP only.** No TLS. HTTPS support waits for a future `sml-tls`; for
-  now `https://` URLs would connect on port 443 in cleartext and fail. Use
-  `http://` URLs.
+  now an `https://` URL (or a redirect to one) raises `ToolError` before any
+  connection is made. Use `http://` URLs.
 
 ## Build
 
 ```
 make build       # build bin/httpc with MLton
-make test        # run the deterministic parsePort suite under MLton
-make test-poly   # run the deterministic parsePort suite under Poly/ML
+make test        # run the deterministic suite under MLton
+make test-poly   # run the deterministic suite under Poly/ML
 make all-tests   # both (byte-identical output)
 make example     # build + run the deterministic demo under MLton
 make example-poly  # run the demo under Poly/ML
@@ -115,15 +112,22 @@ type request =
 
 val fetch       : request -> Http.response          (* one request, no redirects *)
 val fetchFollow : int -> request -> Http.response   (* follow up to N 3xx hops *)
-val parsePort   : string -> int option              (* pure; NONE if out of range *)
+val parsePort   : string -> int option              (* pure; NONE unless 0-65535 *)
+
+(* pure: the request for the next hop, and decoding up to the final response *)
+val redirectRequest :
+  { request : request, response : Http.response, target : string } -> request
+val feedFinal : string -> Httpc.conn -> string -> Httpc.progress
 ```
 
 `fetch` builds the request with `Httpc.buildRequest`, connects, sends the bytes,
 and drives `Httpc.feed`/`Httpc.finish` over the received bytes until the pure
 core reports a complete response — then returns that `Http.response`.
 `fetchFollow` chases 3xx redirects via `Httpc.redirectTarget` (a 303 switches to
-`GET` and drops the body; other redirects keep the method), up to the given
-limit.
+`GET`, or stays `HEAD`, and drops the body and its headers; other redirects keep
+the method), up to the given limit. A caller's `Host` and credentials
+(`Authorization`, `Proxy-Authorization`, `Cookie`) are not sent on to another
+scheme, host or port. Every failure is a `ToolError`.
 
 ## Layout
 

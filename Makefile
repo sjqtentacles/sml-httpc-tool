@@ -14,9 +14,9 @@
 #
 # This tool opens real TCP sockets and is NOT part of the dual-compiler,
 # deterministic purity guarantee. The socket driver has no deterministic test
-# (the protocol logic is tested in the pure sml-httpc core), but the one pure
-# part -- parsing a TCP port from an untrusted URL authority -- IS covered by a
-# byte-identical suite under both compilers. CI only compiles the tool (no
+# (the protocol logic is tested in the pure sml-httpc core), but the parts that
+# need no server -- port parsing, redirect requests, interim responses, fetch
+# failures -- ARE covered by a byte-identical suite under both compilers. CI only compiles the tool (no
 # network).
 
 MLTON      ?= mlton
