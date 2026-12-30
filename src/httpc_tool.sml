@@ -77,6 +77,17 @@ struct
         else progress
     | progress => progress
 
+  (* A socket may take only part of what it is given (Poly/ML's does once the
+     system's buffer is full), so offer the rest until nothing is left. *)
+  fun sendAll send slice =
+    if Word8VectorSlice.length slice = 0 then ()
+    else
+      let val n = send slice
+      in
+        if n < 1 then raise ToolError "send failed: no data accepted"
+        else sendAll send (Word8VectorSlice.subslice (slice, n, NONE))
+      end
+
   (* Send a request's bytes and drive the pure decoder to a complete response. *)
   fun exchange (method, hostport, bytes) =
     let
@@ -89,8 +100,14 @@ struct
     in
       let
         val () = system "connect failed" (fn () => Socket.connect (sock, addr))
-        val () = system "send failed" (fn () =>
-          ignore (Socket.sendVec (sock, Word8VectorSlice.full (toBytes bytes))))
+        (* A server may answer (413, 401) and close before it has read the whole
+           request, which makes the send fail: look for its response first. *)
+        val sendError =
+          (system "send failed" (fn () =>
+             sendAll (fn rest => Socket.sendVec (sock, rest))
+                     (Word8VectorSlice.full (toBytes bytes)));
+           NONE)
+          handle e as ToolError _ => SOME e
         fun pump conn =
           let val chunk = system "receive failed" (fn () => Socket.recvVec (sock, 65536))
           in
@@ -107,13 +124,34 @@ struct
                | Httpc.Failed m => raise ToolError ("protocol error: " ^ m))
           end
         val resp = pump (Httpc.newConnForMethod method)
+                   handle e => raise getOpt (sendError, e)
       in
         Socket.close sock; resp
       end handle e => (Socket.close sock handle _ => (); raise e)
     end
 
+  (* The port written in the URL if it is not one to connect to. *)
+  fun badPort url =
+    case #authority (Uri.parse url) of
+      NONE => NONE
+    | SOME auth =>
+        let
+          val hostport = List.last (String.fields (fn c => c = #"@") auth)
+          val (_, portStr) = splitHostPort hostport
+        in
+          if portStr = "" then NONE   (* the default port *)
+          else case parsePort portStr of
+                 NONE => SOME portStr
+               | SOME p => if p = 0 then SOME portStr else NONE
+        end
+
+  (* buildRequest refuses a bad port without naming it, so name it here. *)
   fun build (req : request) =
-    Httpc.buildRequest req handle Httpc.Httpc m => raise ToolError ("bad URL: " ^ m)
+    Httpc.buildRequest req
+    handle Httpc.Httpc m =>
+      raise ToolError (case badPort (#url req) of
+                         SOME p => "bad port: " ^ p
+                       | NONE => "bad URL: " ^ m)
 
   fun lower s = String.map Char.toLower s
 

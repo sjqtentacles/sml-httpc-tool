@@ -33,6 +33,11 @@ sig
      which the decoder raises gives Failed. *)
   val feedFinal : string -> Httpc.conn -> string -> Httpc.progress
 
+  (* `sendAll send bytes` calls `send` on what is left of `bytes` until all of it
+     has been taken. `send` returns how many bytes it took, as Socket.sendVec
+     does. Raises ToolError if it takes none. *)
+  val sendAll : (Word8VectorSlice.slice -> int) -> Word8VectorSlice.slice -> unit
+
   (* Pure: the request to send next when `response` redirects `request` to the
      absolute URL `target`. A 303 switches to GET (a HEAD stays HEAD) and drops
      the body with the headers that describe it; other redirects keep the method

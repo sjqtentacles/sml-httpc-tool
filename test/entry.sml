@@ -7,6 +7,7 @@ fun runAllSuites () =
   ; PortTests.run ()
   ; RedirectTests.run ()
   ; InterimTests.run ()
+  ; SendTests.run ()
   ; ErrorTests.run ()
   ; Harness.run () )
 
